@@ -7,7 +7,7 @@
 local Players = game:GetService("Players")
 
 local player = Players.LocalPlayer
-local playerGui = player:WaitForChild("PlayerGui")
+local playerGui = player:WaitForChild("PlayerGui")ф
 
 -- Full profile scans are expensive; do not run them on Heartbeat.
 local REFRESH_INTERVAL = 1.5
@@ -595,20 +595,12 @@ local function setSectionTotal(root, heading, total)
     local object = heading.object
     if not object or not object.Parent then return end
 
-    -- Keep the total in the SAME scrolling content parent as its event heading.
-    -- The previous version parented it to the profile root and recalculated
-    -- AbsolutePosition on a timer, which made the label lag/jump while scrolling.
-    -- A shared parent makes the heading and total move together with zero polling lag.
-    local labelParent = object.Parent
-    if not labelParent or not labelParent:IsA("GuiObject") then return end
-    local label = getOrCreateLabel(labelParent, SECTION_LABEL_NAME .. "_" .. heading.kind, 190, 30)
+    -- Parent the overlay to the profile root so it is positioned in the same
+    -- coordinate space regardless of the heading's full-width container.
+    local label = getOrCreateLabel(root, SECTION_LABEL_NAME .. "_" .. heading.kind, 190, 30)
 
     local textWidth = object.TextBounds.X
-    -- Convert once to the shared scrolling parent's coordinate space.
-    -- Both heading and total then scroll together without timer-driven jumps.
-    local headingX = object.AbsolutePosition.X - labelParent.AbsolutePosition.X
-    local headingY = object.AbsolutePosition.Y - labelParent.AbsolutePosition.Y
-    local textStartX = headingX
+    local textStartX = object.AbsolutePosition.X
     if object.TextXAlignment == Enum.TextXAlignment.Center then
         textStartX = textStartX + math.max(0, (object.AbsoluteSize.X - textWidth) / 2)
     elseif object.TextXAlignment == Enum.TextXAlignment.Right then
@@ -616,8 +608,8 @@ local function setSectionTotal(root, heading, total)
     end
 
     -- Event name first, total value immediately to its right.
-    local x = textStartX + textWidth + 14
-    local y = headingY + (object.AbsoluteSize.Y - 30) / 2
+    local x = textStartX + textWidth + 14 - root.AbsolutePosition.X
+    local y = object.AbsolutePosition.Y + (object.AbsoluteSize.Y - 30) / 2 - root.AbsolutePosition.Y
 
     label.AnchorPoint = Vector2.new(0, 0)
     label.Position = UDim2.fromOffset(x, y)
@@ -630,21 +622,12 @@ local function setSectionTotal(root, heading, total)
     label.Text = "Total value = " .. tostring(total)
 end
 
-local function findSectionOverlay(root, kind)
-    if not root then return nil end
-    local wanted = SECTION_LABEL_NAME .. "_" .. kind
-    for _, descendant in ipairs(root:GetDescendants()) do
-        if descendant.Name == wanted and descendant:IsA("GuiObject") then
-            return descendant
-        end
-    end
-    return nil
-end
-
 local function hideSectionTotals(root)
     for _, kind in ipairs({"Christmas", "Halloween"}) do
-        local label = findSectionOverlay(root, kind)
-        if label then label.Visible = false end
+        local label = root and root:FindFirstChild(SECTION_LABEL_NAME .. "_" .. kind)
+        if label and label:IsA("GuiObject") then
+            label.Visible = false
+        end
     end
 end
 
@@ -659,8 +642,8 @@ local function hideAllOverlays()
     end
     if root and root.Parent then
         for _, kind in ipairs({"Christmas", "Halloween"}) do
-            local label = findSectionOverlay(root, kind)
-            if label then label.Visible = false end
+            local label = root:FindFirstChild(SECTION_LABEL_NAME .. "_" .. kind)
+            if label and label:IsA("GuiObject") then label.Visible = false end
         end
     end
 end
@@ -742,8 +725,8 @@ local function updateProfile()
     for _, heading in ipairs(headings) do headingKinds[heading.kind] = true end
     for _, kind in ipairs({"Christmas", "Halloween"}) do
         if not headingKinds[kind] then
-            local stale = findSectionOverlay(root, kind)
-            if stale then stale.Visible = false end
+            local stale = root:FindFirstChild(SECTION_LABEL_NAME .. "_" .. kind)
+            if stale and stale:IsA("GuiObject") then stale.Visible = false end
         end
     end
     for _, heading in ipairs(headings) do
@@ -887,88 +870,33 @@ local function getTradeCardLabel(slot)
     return label
 end
 
-local function findTradeOfferHeading(tradeRoot, offer, container)
-    local expected = offer.Name == "YourOffer" and "youroffer" or "theiroffer"
-    local best, bestDistance = nil, math.huge
-    local targetY = container.AbsolutePosition.Y
-
-    -- The game's heading is not always parented inside YourOffer/TheirOffer.
-    -- Search the whole trade panel, but exclude item slots and choose the
-    -- matching heading immediately above this offer's item grid.
-    for _, object in ipairs(tradeRoot:GetDescendants()) do
-        if isTextObject(object) then
-            local key = compactName(getText(object))
-            if key == expected and not object:IsDescendantOf(container) then
-                local distance = math.abs(targetY - object.AbsolutePosition.Y)
-                if distance < bestDistance then
-                    best = object
-                    bestDistance = distance
-                end
-            end
-        end
-    end
-    return best
-end
-
-local function getTradeTotalLabel(tradeRoot, offer, container)
-    local sideName = offer.Name == "YourOffer" and "YourOffer" or "TheirOffer"
-    local uniqueName = TRADE_TOTAL_LABEL .. "_" .. sideName
-
-    -- Remove labels from older builds that were accidentally left inside
-    -- the offer grid/first item slot. Keep only our fixed panel-level label.
-    for _, object in ipairs(tradeRoot:GetDescendants()) do
-        if object:IsA("TextLabel") and object.Name == TRADE_TOTAL_LABEL
-            and object.Name ~= uniqueName then
-            object:Destroy()
-        end
-    end
-
-    local heading = findTradeOfferHeading(tradeRoot, offer, container)
-    local label = tradeRoot:FindFirstChild(uniqueName)
+local function getTradeTotalLabel(offer)
+    local label = offer:FindFirstChild(TRADE_TOTAL_LABEL)
     if label and not label:IsA("TextLabel") then
         label:Destroy()
         label = nil
     end
     if not label then
         label = Instance.new("TextLabel")
-        label.Name = uniqueName
-        label.Parent = tradeRoot
+        label.Name = TRADE_TOTAL_LABEL
+        label.BackgroundTransparency = 1
+        label.BorderSizePixel = 0
+        label.Size = UDim2.fromOffset(430, 28)
+        label.Font = Enum.Font.GothamBlack
+        label.TextSize = 19
+        label.TextColor3 = WHITE
+        label.TextStrokeColor3 = Color3.fromRGB(20, 20, 20)
+        label.TextStrokeTransparency = 0.25
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.TextYAlignment = Enum.TextYAlignment.Center
+        label.ZIndex = 100
+        label.Parent = offer
     end
-
-    -- Anchor the total in the fixed header row, not in Container/NewItem1.
-    -- If the original YOUR OFFER/THEIR OFFER label exists, use its exact
-    -- screen position and hide it; otherwise place the total just above grid.
-    local rootPosition = tradeRoot.AbsolutePosition
-    local x, y
-    if heading then
-        x = heading.AbsolutePosition.X - rootPosition.X
-        y = heading.AbsolutePosition.Y - rootPosition.Y
-        heading.Visible = false
-    else
-        x = container.AbsolutePosition.X - rootPosition.X
-        y = container.AbsolutePosition.Y - rootPosition.Y - 32
-    end
-
-    label.AnchorPoint = Vector2.new(0, 0)
-    label.Position = UDim2.fromOffset(x, y)
-    label.Size = UDim2.fromOffset(math.max(330, container.AbsoluteSize.X), 28)
     label.Visible = true
-    label.BackgroundTransparency = 1
-    label.BorderSizePixel = 0
-    label.Font = Enum.Font.GothamBlack
-    label.TextSize = 19
-    label.TextColor3 = WHITE
-    label.TextStrokeColor3 = Color3.fromRGB(20, 20, 20)
-    label.TextStrokeTransparency = 0.25
-    label.TextXAlignment = Enum.TextXAlignment.Left
-    label.TextYAlignment = Enum.TextYAlignment.Center
-    label.TextWrapped = false
-    label.TextScaled = false
-    label.ZIndex = 150
     return label
 end
 
-local function updateTradeOffer(tradeRoot, offer)
+local function updateTradeOffer(offer)
     if not offer or not offer:IsA("GuiObject") then return end
     local container = offer:FindFirstChild("Container")
     if not container or not container:IsA("GuiObject") then return end
@@ -1007,7 +935,11 @@ local function updateTradeOffer(tradeRoot, offer)
         end
     end
 
-    local totalLabel = getTradeTotalLabel(tradeRoot, offer, container)
+    local totalLabel = getTradeTotalLabel(offer)
+    local x = container.AbsolutePosition.X - offer.AbsolutePosition.X
+    local y = container.AbsolutePosition.Y - offer.AbsolutePosition.Y - 34
+    local position = UDim2.fromOffset(x, y)
+    if totalLabel.Position ~= position then totalLabel.Position = position end
 
     local text
     if #includedParts == 0 then
@@ -1027,8 +959,8 @@ local function updateTrade()
     end
     local yourOffer = tradeRoot:FindFirstChild("YourOffer")
     local theirOffer = tradeRoot:FindFirstChild("TheirOffer")
-    if yourOffer then updateTradeOffer(tradeRoot, yourOffer) end
-    if theirOffer then updateTradeOffer(tradeRoot, theirOffer) end
+    if yourOffer then updateTradeOffer(yourOffer) end
+    if theirOffer then updateTradeOffer(theirOffer) end
     return true
 end
 
