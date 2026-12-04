@@ -7,7 +7,7 @@
 local Players = game:GetService("Players")
 
 local player = Players.LocalPlayer
-local playerGui = player:WaitForChild("PlayerGui")ф
+local playerGui = player:WaitForChild("PlayerGui")
 
 -- Full profile scans are expensive; do not run them on Heartbeat.
 local REFRESH_INTERVAL = 1.5
@@ -762,19 +762,18 @@ print("[MM2 Profile Value Viewer] Loaded. Low-frequency scanner enabled (1.5s)."
 
 
 -- ================================================================
--- Trade Value Viewer (integrated; separate lightweight worker)
--- Uses the same 190-item price table and rarity rules as the profile.
--- Only reads the visible TradeGUI; no remotes or trade actions.
+-- Trade Value Viewer (dynamic mobile + desktop UI detection)
+-- Finds the visible YOUR OFFER / THEIR OFFER captions instead of assuming
+-- TradeGUI/Container/Trade exists. No remotes and no trade actions.
 -- ================================================================
 local TRADE_CARD_LABEL = "MM2_TradeValueLabel"
-local TRADE_TOTAL_LABEL = "MM2_TradeTotalValue"
-local TRADE_REFRESH_INTERVAL = 0.35
-local cachedTradeGui = nil
-local cachedTradeRoot = nil
+local TRADE_HEADING_ATTRIBUTE = "MM2_OriginalTradeHeading"
+local TRADE_REFRESH_INTERVAL = 0.65
+local cachedTradeContext = nil
 
-local function tradeVisible(instance)
-    if not instance then return false end
-    local current = instance
+local function tradeIsVisible(object)
+    if not object then return false end
+    local current = object
     while current do
         if current:IsA("GuiObject") and not current.Visible then return false end
         if current:IsA("ScreenGui") and not current.Enabled then return false end
@@ -783,68 +782,81 @@ local function tradeVisible(instance)
     return true
 end
 
-local function findTradeRoot()
-    if cachedTradeRoot and cachedTradeRoot.Parent
-        and cachedTradeRoot:IsDescendantOf(playerGui)
-        and cachedTradeGui and cachedTradeGui.Parent then
-        return cachedTradeGui, cachedTradeRoot
+local function originalTradeHeading(object)
+    if not isTextObject(object) then return "" end
+    local saved = object:GetAttribute(TRADE_HEADING_ATTRIBUTE)
+    if type(saved) == "string" and saved ~= "" then
+        return normalize(saved)
     end
-
-    cachedTradeGui = playerGui:FindFirstChild("TradeGUI")
-    if not cachedTradeGui then
-        cachedTradeRoot = nil
-        return nil, nil
-    end
-
-    local container = cachedTradeGui:FindFirstChild("Container")
-    cachedTradeRoot = container and container:FindFirstChild("Trade") or nil
-    return cachedTradeGui, cachedTradeRoot
+    return normalize(getText(object))
 end
 
-local function tradeCardName(slot)
-    if not slot or not slot:IsA("GuiObject") then return nil, nil end
-    local preferred, fallback = nil, nil
-    local chroma = hasChromaTag(slot)
-    for _, object in ipairs(slot:GetDescendants()) do
-        if isTextObject(object) and tradeVisible(object) then
-            local raw = getText(object)
-            local key = normalize(raw)
-            if raw ~= "" and key ~= "chroma" and not key:match("^[xX]%s*%d+$") then
-                local candidate = chroma and ("Chroma " .. raw) or raw
-                local known = lookupPrice(candidate) ~= nil or lookupPrice(raw) ~= nil
-                if known then
-                    if object.Name == "ItemName" or object.Name == "Title" or object.Name == "Name" then
-                        preferred = {object, raw}
-                    elseif not fallback then
-                        fallback = {object, raw}
-                    end
+local function getTradeHeadingCandidates()
+    local yourHeadings, theirHeadings = {}, {}
+    for _, object in ipairs(playerGui:GetDescendants()) do
+        if isTextObject(object) and tradeIsVisible(object) then
+            local text = originalTradeHeading(object)
+            if text == "your offer" then
+                table.insert(yourHeadings, object)
+            elseif text == "their offer" then
+                table.insert(theirHeadings, object)
+            end
+        end
+    end
+    return yourHeadings, theirHeadings
+end
+
+local function nearestCommonGuiAncestor(a, b)
+    local ancestors = {}
+    local current = a
+    while current and current ~= playerGui do
+        if current:IsA("GuiObject") then ancestors[current] = true end
+        current = current.Parent
+    end
+    current = b
+    while current and current ~= playerGui do
+        if ancestors[current] then return current end
+        current = current.Parent
+    end
+    return nil
+end
+
+local function findTradeContext()
+    local yourHeadings, theirHeadings = getTradeHeadingCandidates()
+    local best = nil
+    local bestArea = math.huge
+
+    for _, your in ipairs(yourHeadings) do
+        for _, their in ipairs(theirHeadings) do
+            local root = nearestCommonGuiAncestor(your, their)
+            if root then
+                local size = root.AbsoluteSize
+                local area = size.X * size.Y
+                -- Prefer the smallest common panel containing both headings.
+                if area > 0 and area < bestArea then
+                    bestArea = area
+                    best = {root = root, your = your, their = their}
                 end
             end
         end
     end
-
-    local found = preferred or fallback
-    if not found then return nil, nil end
-    local itemName = found[2]
-    if chroma and not normalize(itemName):match("^chroma%s") then
-        itemName = "Chroma " .. itemName
-    end
-    return found[1], itemName
+    return best
 end
 
-local function tradeQuantity(slot)
-    local quantity = 1
-    for _, object in ipairs(slot:GetDescendants()) do
-        if isTextObject(object) and object.Name ~= TRADE_CARD_LABEL then
-            local count = getText(object):match("^[xX]%s*(%d+)$")
-            if count then quantity = math.max(quantity, tonumber(count) or 1) end
-        end
+local function setTradeHeadingTotal(heading, total)
+    if not heading or not heading.Parent then return end
+    if heading:GetAttribute(TRADE_HEADING_ATTRIBUTE) == nil then
+        heading:SetAttribute(TRADE_HEADING_ATTRIBUTE, getText(heading))
     end
-    return quantity
+    heading.Text = "Total value = " .. tostring(total)
+    heading.Font = Enum.Font.GothamBlack
+    heading.TextColor3 = WHITE
+    heading.TextStrokeTransparency = 0.15
+    heading.TextXAlignment = Enum.TextXAlignment.Left
 end
 
-local function getTradeCardLabel(slot)
-    local label = slot:FindFirstChild(TRADE_CARD_LABEL)
+local function getTradeCardValueLabel(card)
+    local label = card:FindFirstChild(TRADE_CARD_LABEL)
     if label and not label:IsA("TextLabel") then
         label:Destroy()
         label = nil
@@ -852,116 +864,146 @@ local function getTradeCardLabel(slot)
     if not label then
         label = Instance.new("TextLabel")
         label.Name = TRADE_CARD_LABEL
-        label.BackgroundTransparency = 1
-        label.BorderSizePixel = 0
-        label.AnchorPoint = Vector2.new(0.5, 0)
-        label.Position = UDim2.new(0.5, 0, 0, 3)
-        label.Size = UDim2.fromOffset(54, 18)
-        label.Font = Enum.Font.GothamBlack
-        label.TextSize = 12
-        label.TextColor3 = GOLD
-        label.TextStrokeColor3 = Color3.fromRGB(25, 20, 12)
-        label.TextStrokeTransparency = 0.12
-        label.TextXAlignment = Enum.TextXAlignment.Center
-        label.TextYAlignment = Enum.TextYAlignment.Center
-        label.ZIndex = 100
-        label.Parent = slot
+        label.Parent = card
     end
-    return label
-end
-
-local function getTradeTotalLabel(offer)
-    local label = offer:FindFirstChild(TRADE_TOTAL_LABEL)
-    if label and not label:IsA("TextLabel") then
-        label:Destroy()
-        label = nil
-    end
-    if not label then
-        label = Instance.new("TextLabel")
-        label.Name = TRADE_TOTAL_LABEL
-        label.BackgroundTransparency = 1
-        label.BorderSizePixel = 0
-        label.Size = UDim2.fromOffset(430, 28)
-        label.Font = Enum.Font.GothamBlack
-        label.TextSize = 19
-        label.TextColor3 = WHITE
-        label.TextStrokeColor3 = Color3.fromRGB(20, 20, 20)
-        label.TextStrokeTransparency = 0.25
-        label.TextXAlignment = Enum.TextXAlignment.Left
-        label.TextYAlignment = Enum.TextYAlignment.Center
-        label.ZIndex = 100
-        label.Parent = offer
-    end
+    label.BackgroundTransparency = 1
+    label.BorderSizePixel = 0
+    label.AnchorPoint = Vector2.new(0.5, 0)
+    label.Position = UDim2.new(0.5, 0, 0, 3)
+    label.Size = UDim2.fromOffset(64, 20)
+    label.Font = Enum.Font.GothamBlack
+    label.TextSize = 14
+    label.TextColor3 = GOLD
+    label.TextStrokeColor3 = Color3.fromRGB(20, 16, 8)
+    label.TextStrokeTransparency = 0.08
+    label.TextXAlignment = Enum.TextXAlignment.Center
+    label.TextYAlignment = Enum.TextYAlignment.Center
+    label.ZIndex = 120
     label.Visible = true
     return label
 end
 
-local function updateTradeOffer(offer)
-    if not offer or not offer:IsA("GuiObject") then return end
-    local container = offer:FindFirstChild("Container")
-    if not container or not container:IsA("GuiObject") then return end
+local function tradeItemNameFromLabel(textObject, card)
+    local raw = getText(textObject)
+    if raw == "" or raw:match("^[xX]%s*%d+$") then return nil end
+    local key = normalize(raw)
+    if key == "chroma" or key == "your offer" or key == "their offer" then return nil end
+    if hasChromaTag(card) and not key:match("^chroma%s") then
+        raw = "Chroma " .. raw
+    end
+    if lookupPrice(raw) ~= nil then return raw end
+    return nil
+end
 
-    local total, includedParts, hasUnknown = 0, {}, false
-    for index = 1, 4 do
-        local slot = container:FindFirstChild("NewItem" .. index)
-        if slot and slot:IsA("GuiObject") then
-            local nameLabel, itemName = tradeCardName(slot)
-            local valueLabel = slot:FindFirstChild(TRADE_CARD_LABEL)
-            if nameLabel and itemName then
-                valueLabel = getTradeCardLabel(slot)
-                local value = lookupPrice(itemName)
-                valueLabel.Text = value ~= nil and tostring(value) or "?"
+local function cardBelongsToOffer(card, heading, otherHeading, root, side)
+    local cardY = card.AbsolutePosition.Y
+    local headingY = heading.AbsolutePosition.Y
+    local otherY = otherHeading.AbsolutePosition.Y
+    local cardX = card.AbsolutePosition.X
+    local headingX = math.min(heading.AbsolutePosition.X, otherHeading.AbsolutePosition.X)
 
-                local rarity
-                if hasChromaTag(slot) then
-                    rarity = "Chroma"
-                else
-                    rarity = getRarityFromTitle(nameLabel, slot)
-                end
-                if isIncludedInTotal(rarity) then
-                    if value ~= nil then
-                        local quantity = tradeQuantity(slot)
-                        total = total + value * quantity
-                        includedParts[#includedParts + 1] = tostring(value)
-                            .. (quantity > 1 and ("x" .. quantity) or "")
-                    else
-                        includedParts[#includedParts + 1] = "?"
-                        hasUnknown = true
+    if cardX < headingX - 24 then return false end
+    if headingY < otherY then
+        return cardY > headingY and cardY < otherY
+    end
+    return cardY > headingY and cardY < (root.AbsolutePosition.Y + root.AbsoluteSize.Y)
+end
+
+local function scanTradeOffer(context, heading, otherHeading, side, seenLabels)
+    local root = context.root
+    local total = 0
+    local seenCards = {}
+    local headingY = heading.AbsolutePosition.Y
+    local otherY = otherHeading.AbsolutePosition.Y
+    local topY, bottomY
+    if headingY < otherY then
+        topY, bottomY = headingY, otherY
+    else
+        topY = headingY
+        bottomY = root.AbsolutePosition.Y + root.AbsoluteSize.Y
+    end
+
+    for _, object in ipairs(root:GetDescendants()) do
+        if isTextObject(object) and object.Name ~= TRADE_CARD_LABEL and tradeIsVisible(object) then
+            local raw = getText(object)
+            if raw ~= "" and not raw:match("^[xX]%s*%d+$") then
+                local card = findCardForName(object, root)
+                if card and not seenCards[card] then
+                    local cardY = card.AbsolutePosition.Y
+                    if cardY >= topY and cardY < bottomY
+                        and cardBelongsToOffer(card, heading, otherHeading, root, side) then
+
+                        local itemName = tradeItemNameFromLabel(object, card)
+                        if itemName then
+                            seenCards[card] = true
+                            seenLabels[card] = true
+                            local value = lookupPrice(itemName)
+                            getTradeCardValueLabel(card).Text = tostring(value)
+
+                            local rarity
+                            if hasChromaTag(card) then
+                                rarity = "Chroma"
+                            else
+                                rarity = getRarityFromTitle(object, card)
+                            end
+
+                            if value ~= nil and isIncludedInTotal(rarity) then
+                                total = total + value * getQuantity(card)
+                            end
+                        end
                     end
                 end
-            elseif valueLabel then
-                valueLabel:Destroy()
             end
         end
     end
 
-    local totalLabel = getTradeTotalLabel(offer)
-    local x = container.AbsolutePosition.X - offer.AbsolutePosition.X
-    local y = container.AbsolutePosition.Y - offer.AbsolutePosition.Y - 34
-    local position = UDim2.fromOffset(x, y)
-    if totalLabel.Position ~= position then totalLabel.Position = position end
+    setTradeHeadingTotal(heading, total)
+end
 
-    local text
-    if #includedParts == 0 then
-        text = "Total value = 0"
-    elseif hasUnknown then
-        text = table.concat(includedParts, " + ") .. " = ?"
-    else
-        text = table.concat(includedParts, " + ") .. " = " .. tostring(total)
+local function restoreTradeHeading(heading)
+    if heading and heading.Parent then
+        local original = heading:GetAttribute(TRADE_HEADING_ATTRIBUTE)
+        if type(original) == "string" then
+            heading.Text = original
+            heading:SetAttribute(TRADE_HEADING_ATTRIBUTE, nil)
+        end
     end
-    if totalLabel.Text ~= text then totalLabel.Text = text end
 end
 
 local function updateTrade()
-    local gui, tradeRoot = findTradeRoot()
-    if not gui or not tradeRoot or not tradeVisible(gui) or not tradeVisible(tradeRoot) then
-        return false
+    local context = findTradeContext()
+    if not context then
+        if cachedTradeContext then
+            restoreTradeHeading(cachedTradeContext.your)
+            restoreTradeHeading(cachedTradeContext.their)
+            cachedTradeContext = nil
+        end
+        return
     end
-    local yourOffer = tradeRoot:FindFirstChild("YourOffer")
-    local theirOffer = tradeRoot:FindFirstChild("TheirOffer")
-    if yourOffer then updateTradeOffer(yourOffer) end
-    if theirOffer then updateTradeOffer(theirOffer) end
-    return true
+
+    cachedTradeContext = context
+    local yourY = context.your.AbsolutePosition.Y
+    local theirY = context.their.AbsolutePosition.Y
+    local first, second, firstSide, secondSide
+    if yourY <= theirY then
+        first, second = context.your, context.their
+        firstSide, secondSide = "your", "their"
+    else
+        first, second = context.their, context.your
+        firstSide, secondSide = "their", "your"
+    end
+
+    local seenCards = {}
+    scanTradeOffer(context, first, second, firstSide, seenCards)
+    scanTradeOffer(context, second, first, secondSide, seenCards)
+
+    -- Remove stale price labels when an item is removed or the trade changes.
+    for _, object in ipairs(context.root:GetDescendants()) do
+        if object.Name == TRADE_CARD_LABEL and object:IsA("TextLabel") then
+            local card = object.Parent
+            if not seenCards[card] then object:Destroy() end
+        end
+    end
 end
 
 task.spawn(function()
@@ -974,4 +1016,4 @@ task.spawn(function()
     end
 end)
 
-print("[MM2 Trade Value Viewer] Integrated and enabled.")
+print("[MM2 Profile + Trade Value Viewer] Loaded. Dynamic trade UI detection enabled.")
