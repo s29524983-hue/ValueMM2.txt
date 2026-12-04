@@ -313,6 +313,29 @@ local function hasChromaTag(card)
             return true
         end
     end
+
+    -- On some layouts the badge is a sibling of the artwork/title branch.
+    -- Check only nearby GUI ancestors and require the badge to overlap the
+    -- card area, so another Chroma item elsewhere in the offer cannot match.
+    local cardPos, cardSize = card.AbsolutePosition, card.AbsoluteSize
+    local left, right = cardPos.X - cardSize.X * 0.15, cardPos.X + cardSize.X * 1.15
+    local top, bottom = cardPos.Y - cardSize.Y * 0.30, cardPos.Y + cardSize.Y * 1.30
+    local ancestor = card.Parent
+    local depth = 0
+    while ancestor and depth < 3 do
+        for _, child in ipairs(ancestor:GetDescendants()) do
+            if child ~= card and isTextObject(child) and isVisible(child)
+                and normalize(getText(child)) == "chroma" then
+                local pos, size = child.AbsolutePosition, child.AbsoluteSize
+                local x, y = pos.X + size.X * 0.5, pos.Y + size.Y * 0.5
+                if x >= left and x <= right and y >= top and y <= bottom then
+                    return true
+                end
+            end
+        end
+        ancestor = ancestor.Parent
+        depth = depth + 1
+    end
     return false
 end
 
@@ -484,7 +507,7 @@ local function styleCardValue(card, value)
     label.AnchorPoint = Vector2.new(0.5, 0)
     label.Position = UDim2.new(0.5, 0, 0, 2)
     label.Font = Enum.Font.GothamBlack
-    label.TextSize = 12
+    label.TextSize = 14
     label.TextColor3 = GOLD
     label.TextStrokeColor3 = Color3.fromRGB(25, 20, 12)
     label.TextStrokeTransparency = 0.12
@@ -566,22 +589,51 @@ end
 
 local function setHeaderTotal(root, header, total)
     if not header or not header.Parent then return end
-
-    -- Nudge username's Weapons slightly right, only once per profile instance.
-    if not header:GetAttribute("MM2_ProfileShifted") then
-        header.Position = UDim2.new(header.Position.X.Scale, header.Position.X.Offset + 42,
-            header.Position.Y.Scale, header.Position.Y.Offset)
-        header:SetAttribute("MM2_ProfileShifted", true)
+    local searchTarget
+    for _, object in ipairs(root:GetDescendants()) do
+        if object:IsA("GuiObject") then
+            local text = normalize(getText(object))
+            local placeholder = ""
+            if object:IsA("TextBox") then
+                pcall(function() placeholder = normalize(object.PlaceholderText) end)
+            end
+            if text == "search" or placeholder == "search"
+                or tostring(object.Name):lower():find("search", 1, true) then
+                searchTarget = object
+                break
+            end
+        end
     end
 
-    local parent = header.Parent
-    local label = getOrCreateLabel(parent, HEADER_LABEL_NAME, 220, 30)
-    local headerX = header.AbsolutePosition.X - parent.AbsolutePosition.X
-    local headerY = header.AbsolutePosition.Y - parent.AbsolutePosition.Y
-    label.AnchorPoint = Vector2.new(0, 0)
-    -- Keep the value centered vertically in the top Weapons title strip and
-    -- a little higher than the previous version, to avoid tab/card overlap.
-    label.Position = UDim2.fromOffset(math.max(4, headerX - 245), math.max(0, headerY - 7))
+    if searchTarget then
+        local searchSize = searchTarget.AbsoluteSize
+        local current = searchTarget.Parent
+        while current and current ~= root do
+            if current:IsA("GuiObject") then
+                local size = current.AbsoluteSize
+                if size.X >= searchSize.X and size.Y >= searchSize.Y
+                    and size.X <= root.AbsoluteSize.X * 0.60
+                    and size.Y <= math.max(100, root.AbsoluteSize.Y * 0.30) then
+                    searchTarget = current
+                    break
+                end
+            end
+            current = current.Parent
+        end
+        searchTarget.Visible = false
+        local label = getOrCreateLabel(root, HEADER_LABEL_NAME, math.max(180, searchTarget.AbsoluteSize.X), math.max(30, searchTarget.AbsoluteSize.Y))
+        label.AnchorPoint = Vector2.new(0, 0)
+        label.Position = UDim2.fromOffset(
+            searchTarget.AbsolutePosition.X - root.AbsolutePosition.X,
+            searchTarget.AbsolutePosition.Y - root.AbsolutePosition.Y)
+        label.ZIndex = 1000
+    else
+        local label = getOrCreateLabel(header.Parent, HEADER_LABEL_NAME, 220, 30)
+        label.AnchorPoint = Vector2.new(0, 0)
+        label.Position = UDim2.fromOffset(math.max(4, header.AbsolutePosition.X - header.Parent.AbsolutePosition.X - 245),
+            math.max(0, header.AbsolutePosition.Y - header.Parent.AbsolutePosition.Y - 7))
+    end
+    local label = root:FindFirstChild(HEADER_LABEL_NAME) or header.Parent:FindFirstChild(HEADER_LABEL_NAME)
     label.Font = Enum.Font.GothamBlack
     label.TextSize = 21
     label.TextColor3 = WHITE
@@ -607,8 +659,9 @@ local function setSectionTotal(root, heading, total)
         textStartX = textStartX + math.max(0, object.AbsoluteSize.X - textWidth)
     end
 
-    -- Event name first, total value immediately to its right.
-    local x = textStartX + textWidth + 14 - root.AbsolutePosition.X
+    -- Match the desktop reference: the total sits immediately before the
+    -- Christmas / Halloween heading.
+    local x = math.max(4, textStartX - root.AbsolutePosition.X - 204)
     local y = object.AbsolutePosition.Y + (object.AbsoluteSize.Y - 30) / 2 - root.AbsolutePosition.Y
 
     label.AnchorPoint = Vector2.new(0, 0)
@@ -635,7 +688,8 @@ local function hideAllOverlays()
     local root = cachedProfileRoot
     local header = cachedProfileHeader
     if header and header.Parent then
-        local headerLabel = header.Parent:FindFirstChild(HEADER_LABEL_NAME)
+        local headerLabel = root and root:FindFirstChild(HEADER_LABEL_NAME)
+            or header.Parent:FindFirstChild(HEADER_LABEL_NAME)
         if headerLabel and headerLabel:IsA("GuiObject") then
             headerLabel.Visible = false
         end
@@ -871,7 +925,7 @@ local function getTradeCardValueLabel(card)
     -- Fill a compact top band of the card, sized for narrow phone tiles.
     label.AnchorPoint = Vector2.new(0.5, 0)
     label.Position = UDim2.new(0.5, 0, 0, 2)
-    label.Size = UDim2.new(1, -4, 0, math.clamp(math.floor(card.AbsoluteSize.Y * 0.20), 18, 28))
+    label.Size = UDim2.new(1, -4, 0, math.clamp(math.floor(card.AbsoluteSize.Y * 0.24), 22, 34))
     label.Font = Enum.Font.GothamBlack
     label.TextScaled = true
     label.TextWrapped = false
