@@ -869,22 +869,33 @@ local function getTradeCardValueLabel(card)
     if not label then
         label = Instance.new("TextLabel")
         label.Name = TRADE_CARD_LABEL
+        label.BackgroundTransparency = 1
+        label.BorderSizePixel = 0
         label.Parent = card
     end
+
+    -- Use a full-width overlay anchored INSIDE the actual item tile. A fixed
+    -- ZIndex of 120 can sit underneath MM2's mobile card art in some builds.
+    local highestZ = card.ZIndex
+    for _, descendant in ipairs(card:GetDescendants()) do
+        if descendant:IsA("GuiObject") then
+            highestZ = math.max(highestZ, descendant.ZIndex)
+        end
+    end
+    label.AnchorPoint = Vector2.new(0, 0)
+    label.Position = UDim2.new(0, 2, 0, 2)
+    label.Size = UDim2.new(1, -4, 0, math.max(22, math.floor(card.AbsoluteSize.Y * 0.13)))
     label.BackgroundTransparency = 1
     label.BorderSizePixel = 0
-    label.AnchorPoint = Vector2.new(0.5, 0)
-    label.Position = UDim2.new(0.5, 0, 0, 3)
-    label.Size = UDim2.new(0.72, 0, 0, math.max(20, math.floor(card.AbsoluteSize.Y * 0.10)))
     label.Font = Enum.Font.GothamBlack
     label.TextScaled = false
-    label.TextSize = math.clamp(math.floor(card.AbsoluteSize.X * 0.075), 12, 22)
+    label.TextSize = math.clamp(math.floor(math.min(card.AbsoluteSize.X, card.AbsoluteSize.Y) * 0.105), 13, 25)
     label.TextColor3 = GOLD
     label.TextStrokeColor3 = Color3.fromRGB(20, 16, 8)
-    label.TextStrokeTransparency = 0.08
+    label.TextStrokeTransparency = 0.05
     label.TextXAlignment = Enum.TextXAlignment.Center
     label.TextYAlignment = Enum.TextYAlignment.Center
-    label.ZIndex = 120
+    label.ZIndex = math.min(1000, highestZ + 20)
     label.Visible = true
     return label
 end
@@ -893,6 +904,20 @@ end
 -- above has fixed desktop-oriented size limits, so use a separate resolver.
 -- Pick the smallest visible ancestor that contains BOTH the item title and
 -- its artwork; this avoids accidentally selecting the whole offer container.
+local function tradeObjectHasArtwork(object)
+    -- Some mobile builds use the card itself as the ImageButton/ImageLabel;
+    -- checking only descendants misses that layout and selects the whole grid.
+    if object:IsA("ImageLabel") or object:IsA("ImageButton") then
+        local ok, image = pcall(function() return object.Image end)
+        if ok and type(image) == "string" and image ~= "" and image ~= "rbxassetid://0"
+            and not object.Name:lower():find("background", 1, true)
+            and not object.Name:lower():find("border", 1, true) then
+            return true
+        end
+    end
+    return hasArtwork(object)
+end
+
 local function findTradeCardForName(nameLabel, root)
     local bestCard = nil
     local bestArea = math.huge
@@ -902,10 +927,10 @@ local function findTradeCardForName(nameLabel, root)
     while current and current ~= root do
         if current:IsA("GuiObject") and tradeIsVisible(current) then
             local size = current.AbsoluteSize
-            local insideBounds = size.X >= 38 and size.Y >= 38
-                and size.X <= math.max(420, rootSize.X)
-                and size.Y <= math.max(420, rootSize.Y)
-            if insideBounds and hasArtwork(current) then
+            local insideBounds = size.X >= 52 and size.Y >= 52
+                and size.X <= math.max(500, rootSize.X)
+                and size.Y <= math.max(500, rootSize.Y)
+            if insideBounds and tradeObjectHasArtwork(current) then
                 local area = size.X * size.Y
                 if area < bestArea then
                     bestArea = area
