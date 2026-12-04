@@ -914,13 +914,102 @@ local function childUnderRoot(object, root)
     return nil
 end
 
+-- Trade layouts on touch devices can place the name TextLabel beside the
+-- artwork object instead of inside the same card Frame. First inspect the
+-- name's ancestors, then fall back to visible artwork objects whose screen
+-- rectangle contains (or is immediately adjacent to) the name. This uses the
+-- rendered geometry and artwork together; it does not assume GUI names or a
+-- desktop/mobile hierarchy.
+local function buildTradeArtworkCandidates(root)
+    local candidates, included = {}, {}
+    local function addAncestors(object)
+        local current = object
+        while current and current ~= root do
+            if current:IsA("GuiObject") and not included[current] then
+                included[current] = true
+                table.insert(candidates, current)
+            end
+            current = current.Parent
+        end
+    end
+
+    for _, object in ipairs(root:GetDescendants()) do
+        if object:IsA("GuiObject") and tradeIsVisible(object) then
+            local hasArt = false
+            if object:IsA("ImageLabel") or object:IsA("ImageButton") then
+                local ok, image = pcall(function() return object.Image end)
+                hasArt = ok and type(image) == "string" and image ~= "" and image ~= "rbxassetid://0"
+                    and not tostring(object.Name):lower():find("background", 1, true)
+                    and not tostring(object.Name):lower():find("border", 1, true)
+            elseif object:IsA("ViewportFrame") then
+                for _, rendered in ipairs(object:GetDescendants()) do
+                    if rendered:IsA("BasePart") or rendered:IsA("Model") then
+                        hasArt = true
+                        break
+                    end
+                end
+            end
+            if hasArt then addAncestors(object) end
+        end
+    end
+    return candidates, included
+end
+
+local function findTradeCardForName(nameLabel, root, artworkCandidates, artworkCandidateSet)
+    if not nameLabel or not nameLabel:IsA("GuiObject") then return nil end
+    local labelPos = nameLabel.AbsolutePosition
+    local labelSize = nameLabel.AbsoluteSize
+    local centerX = labelPos.X + labelSize.X * 0.5
+    local centerY = labelPos.Y + labelSize.Y * 0.5
+    local best, bestScore = nil, math.huge
+
+    local function consider(candidate)
+        if candidate == root or not artworkCandidateSet[candidate] or not tradeIsVisible(candidate) then return end
+        local size = candidate.AbsoluteSize
+        -- Bounds are only a sanity check; artwork and proximity are also
+        -- required. Small phone cards remain eligible.
+        if size.X < 28 or size.Y < 34 or size.X > 700 or size.Y > 700 then return end
+        local pos = candidate.AbsolutePosition
+        local left, top, right, bottom = pos.X, pos.Y, pos.X + size.X, pos.Y + size.Y
+        local insideX = centerX >= left - 4 and centerX <= right + 4
+        local insideY = centerY >= top - 4 and centerY <= bottom + 4
+        local dx = math.max(left - centerX, 0, centerX - right)
+        local dy = math.max(top - centerY, 0, centerY - bottom)
+        -- Names can sit just outside the image tile on compact layouts, but
+        -- must still align horizontally and stay close to that tile.
+        if not insideX and (dx > math.max(8, size.X * 0.08)) then return end
+        if not insideY and dy > math.max(12, size.Y * 0.42) then return end
+        local distance = math.sqrt(dx * dx + dy * dy)
+        local score = distance + size.X * size.Y * 0.0005
+        if insideX and insideY then score = score - 1000 end
+        if score < bestScore then
+            best, bestScore = candidate, score
+        end
+    end
+
+    -- Ancestors are strongest candidates when the platform does nest the
+    -- title under its card. Geometry fallback handles sibling title/artwork.
+    local current = nameLabel.Parent
+    while current and current ~= root do
+        consider(current)
+        current = current.Parent
+    end
+    for _, candidate in ipairs(artworkCandidates) do
+        consider(candidate)
+    end
+    return best
+end
+
 local function cardBelongsToOffer(card, heading, otherHeading, root, side)
     -- Prefer distinct offer branches when the UI has one container per offer.
     local headingBranch = childUnderRoot(heading, root)
     local otherBranch = childUnderRoot(otherHeading, root)
     local cardBranch = childUnderRoot(card, root)
     if headingBranch and otherBranch and headingBranch ~= otherBranch then
-        return cardBranch == headingBranch
+        if cardBranch == headingBranch then return true end
+        if cardBranch == otherBranch then return false end
+        -- A title and its item grid can be separate branches inside one offer
+        -- panel. In that case continue to the geometry-based side check below.
     end
 
     -- Mobile layouts may put both offers in one shared panel. Separate them by
@@ -948,29 +1037,18 @@ local function cardBelongsToOffer(card, heading, otherHeading, root, side)
         or side == "your" and cardCenterY > headingCenterY
 end
 
-local function scanTradeOffer(context, heading, otherHeading, side, seenLabels)
+local function scanTradeOffer(context, heading, otherHeading, side, seenLabels, artworkCandidates, artworkCandidateSet)
     local root = context.root
     local total = 0
     local seenCards = {}
-    local headingY = heading.AbsolutePosition.Y
-    local otherY = otherHeading.AbsolutePosition.Y
-    local topY, bottomY
-    if headingY < otherY then
-        topY, bottomY = headingY, otherY
-    else
-        topY = headingY
-        bottomY = root.AbsolutePosition.Y + root.AbsoluteSize.Y
-    end
 
     for _, object in ipairs(root:GetDescendants()) do
         if isTextObject(object) and object.Name ~= TRADE_CARD_LABEL and tradeIsVisible(object) then
             local raw = getText(object)
             if raw ~= "" and not raw:match("^[xX]%s*%d+$") then
-                local card = findCardForName(object, root)
+                local card = findTradeCardForName(object, root, artworkCandidates, artworkCandidateSet)
                 if card and not seenCards[card] then
-                    local cardY = card.AbsolutePosition.Y
-                    if cardY >= topY and cardY < bottomY
-                        and cardBelongsToOffer(card, heading, otherHeading, root, side) then
+                    if cardBelongsToOffer(card, heading, otherHeading, root, side) then
 
                         local itemName = tradeItemNameFromLabel(object, card)
                         if itemName then
@@ -1009,6 +1087,15 @@ local function restoreTradeHeading(heading)
     end
 end
 
+local function clearTradeLabels(root)
+    root = root or playerGui
+    for _, object in ipairs(root:GetDescendants()) do
+        if object.Name == TRADE_CARD_LABEL and object:IsA("TextLabel") then
+            object:Destroy()
+        end
+    end
+end
+
 local function updateTrade()
     local context = findTradeContext()
     if not context then
@@ -1017,7 +1104,14 @@ local function updateTrade()
             restoreTradeHeading(cachedTradeContext.their)
             cachedTradeContext = nil
         end
+        clearTradeLabels(playerGui)
         return
+    end
+
+    if cachedTradeContext and cachedTradeContext.root ~= context.root then
+        restoreTradeHeading(cachedTradeContext.your)
+        restoreTradeHeading(cachedTradeContext.their)
+        clearTradeLabels(cachedTradeContext.root)
     end
 
     cachedTradeContext = context
@@ -1033,8 +1127,9 @@ local function updateTrade()
     end
 
     local seenCards = {}
-    scanTradeOffer(context, first, second, firstSide, seenCards)
-    scanTradeOffer(context, second, first, secondSide, seenCards)
+    local artworkCandidates, artworkCandidateSet = buildTradeArtworkCandidates(context.root)
+    scanTradeOffer(context, first, second, firstSide, seenCards, artworkCandidates, artworkCandidateSet)
+    scanTradeOffer(context, second, first, secondSide, seenCards, artworkCandidates, artworkCandidateSet)
 
     -- Remove stale price labels when an item is removed or the trade changes.
     for _, object in ipairs(context.root:GetDescendants()) do
