@@ -515,7 +515,7 @@ local function styleCardValue(card, value)
     label.AnchorPoint = Vector2.new(0.5, 0)
     label.Position = UDim2.new(0.5, 0, 0, 2)
     label.Font = Enum.Font.GothamBlack
-    label.TextSize = 14
+    label.TextSize = 12
     label.TextColor3 = GOLD
     label.TextStrokeColor3 = Color3.fromRGB(25, 20, 12)
     label.TextStrokeTransparency = 0.12
@@ -597,14 +597,22 @@ end
 
 local function setHeaderTotal(root, header, total)
     if not header or not header.Parent then return end
-    -- Keep Search available. Place the overall total in the profile title row,
-    -- immediately before the player's Weapons heading as in the PC reference.
-    local label = getOrCreateLabel(root, HEADER_LABEL_NAME, 230, 30)
+
+    -- Nudge username's Weapons slightly right, only once per profile instance.
+    if not header:GetAttribute("MM2_ProfileShifted") then
+        header.Position = UDim2.new(header.Position.X.Scale, header.Position.X.Offset + 42,
+            header.Position.Y.Scale, header.Position.Y.Offset)
+        header:SetAttribute("MM2_ProfileShifted", true)
+    end
+
+    local parent = header.Parent
+    local label = getOrCreateLabel(parent, HEADER_LABEL_NAME, 220, 30)
+    local headerX = header.AbsolutePosition.X - parent.AbsolutePosition.X
+    local headerY = header.AbsolutePosition.Y - parent.AbsolutePosition.Y
     label.AnchorPoint = Vector2.new(0, 0)
-    local headerX = header.AbsolutePosition.X - root.AbsolutePosition.X
-    local headerY = header.AbsolutePosition.Y - root.AbsolutePosition.Y
-    label.Position = UDim2.fromOffset(math.max(4, headerX - 255), math.max(0, headerY - 2))
-    label.ZIndex = 1000
+    -- Keep the value centered vertically in the top Weapons title strip and
+    -- a little higher than the previous version, to avoid tab/card overlap.
+    label.Position = UDim2.fromOffset(math.max(4, headerX - 245), math.max(0, headerY - 7))
     label.Font = Enum.Font.GothamBlack
     label.TextSize = 21
     label.TextColor3 = WHITE
@@ -618,22 +626,29 @@ local function setSectionTotal(root, heading, total)
     local object = heading.object
     if not object or not object.Parent then return end
 
-    -- Parent the overlay to the profile root so it is positioned in the same
-    -- coordinate space regardless of the heading's full-width container.
-    local label = getOrCreateLabel(root, SECTION_LABEL_NAME .. "_" .. heading.kind, 190, 30)
+    -- Keep the total in the SAME scrolling content parent as its event heading.
+    -- The previous version parented it to the profile root and recalculated
+    -- AbsolutePosition on a timer, which made the label lag/jump while scrolling.
+    -- A shared parent makes the heading and total move together with zero polling lag.
+    local labelParent = object.Parent
+    if not labelParent or not labelParent:IsA("GuiObject") then return end
+    local label = getOrCreateLabel(labelParent, SECTION_LABEL_NAME .. "_" .. heading.kind, 190, 30)
 
     local textWidth = object.TextBounds.X
-    local textStartX = object.AbsolutePosition.X
+    -- Convert once to the shared scrolling parent's coordinate space.
+    -- Both heading and total then scroll together without timer-driven jumps.
+    local headingX = object.AbsolutePosition.X - labelParent.AbsolutePosition.X
+    local headingY = object.AbsolutePosition.Y - labelParent.AbsolutePosition.Y
+    local textStartX = headingX
     if object.TextXAlignment == Enum.TextXAlignment.Center then
         textStartX = textStartX + math.max(0, (object.AbsoluteSize.X - textWidth) / 2)
     elseif object.TextXAlignment == Enum.TextXAlignment.Right then
         textStartX = textStartX + math.max(0, object.AbsoluteSize.X - textWidth)
     end
 
-    -- Match the desktop reference: the total sits immediately before the
-    -- Christmas / Halloween heading.
-    local x = math.max(4, textStartX - root.AbsolutePosition.X - 204)
-    local y = object.AbsolutePosition.Y + (object.AbsoluteSize.Y - 30) / 2 - root.AbsolutePosition.Y
+    -- Event name first, total value immediately to its right.
+    local x = textStartX + textWidth + 14
+    local y = headingY + (object.AbsoluteSize.Y - 30) / 2
 
     label.AnchorPoint = Vector2.new(0, 0)
     label.Position = UDim2.fromOffset(x, y)
@@ -646,12 +661,21 @@ local function setSectionTotal(root, heading, total)
     label.Text = "Total value = " .. tostring(total)
 end
 
+local function findSectionOverlay(root, kind)
+    if not root then return nil end
+    local wanted = SECTION_LABEL_NAME .. "_" .. kind
+    for _, descendant in ipairs(root:GetDescendants()) do
+        if descendant.Name == wanted and descendant:IsA("GuiObject") then
+            return descendant
+        end
+    end
+    return nil
+end
+
 local function hideSectionTotals(root)
     for _, kind in ipairs({"Christmas", "Halloween"}) do
-        local label = root and root:FindFirstChild(SECTION_LABEL_NAME .. "_" .. kind)
-        if label and label:IsA("GuiObject") then
-            label.Visible = false
-        end
+        local label = findSectionOverlay(root, kind)
+        if label then label.Visible = false end
     end
 end
 
@@ -659,16 +683,15 @@ local function hideAllOverlays()
     local root = cachedProfileRoot
     local header = cachedProfileHeader
     if header and header.Parent then
-        local headerLabel = root and root:FindFirstChild(HEADER_LABEL_NAME)
-            or header.Parent:FindFirstChild(HEADER_LABEL_NAME)
+        local headerLabel = header.Parent:FindFirstChild(HEADER_LABEL_NAME)
         if headerLabel and headerLabel:IsA("GuiObject") then
             headerLabel.Visible = false
         end
     end
     if root and root.Parent then
         for _, kind in ipairs({"Christmas", "Halloween"}) do
-            local label = root:FindFirstChild(SECTION_LABEL_NAME .. "_" .. kind)
-            if label and label:IsA("GuiObject") then label.Visible = false end
+            local label = findSectionOverlay(root, kind)
+            if label then label.Visible = false end
         end
     end
 end
@@ -750,8 +773,8 @@ local function updateProfile()
     for _, heading in ipairs(headings) do headingKinds[heading.kind] = true end
     for _, kind in ipairs({"Christmas", "Halloween"}) do
         if not headingKinds[kind] then
-            local stale = root:FindFirstChild(SECTION_LABEL_NAME .. "_" .. kind)
-            if stale and stale:IsA("GuiObject") then stale.Visible = false end
+            local stale = findSectionOverlay(root, kind)
+            if stale then stale.Visible = false end
         end
     end
     for _, heading in ipairs(headings) do
@@ -896,7 +919,7 @@ local function getTradeCardValueLabel(card)
     -- Fill a compact top band of the card, sized for narrow phone tiles.
     label.AnchorPoint = Vector2.new(0.5, 0)
     label.Position = UDim2.new(0.5, 0, 0, 2)
-    label.Size = UDim2.new(1, -4, 0, math.clamp(math.floor(card.AbsoluteSize.Y * 0.24), 22, 34))
+    label.Size = UDim2.new(1, -4, 0, math.clamp(math.floor(card.AbsoluteSize.Y * 0.22), 18, 32))
     label.Font = Enum.Font.GothamBlack
     label.TextScaled = true
     label.TextWrapped = false
@@ -1176,3 +1199,4 @@ task.spawn(function()
 end)
 
 print("[MM2 Profile + Trade Value Viewer] Loaded. Dynamic trade UI detection enabled.")
+```
