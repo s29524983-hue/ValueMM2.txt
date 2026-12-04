@@ -436,6 +436,14 @@ local function getRarityFromTitle(titleLabel, card)
         end
         current = current.Parent
     end
+
+    -- In the trade UI and some compact layouts the rarity tint is applied to
+    -- the item-name text itself instead of a separate strip frame.
+    local ok, titleColor = pcall(function() return titleLabel.TextColor3 end)
+    if ok then
+        local rarity = rarityFromColor(titleColor)
+        if rarity then return rarity end
+    end
     return nil
 end
 
@@ -589,51 +597,14 @@ end
 
 local function setHeaderTotal(root, header, total)
     if not header or not header.Parent then return end
-    local searchTarget
-    for _, object in ipairs(root:GetDescendants()) do
-        if object:IsA("GuiObject") then
-            local text = normalize(getText(object))
-            local placeholder = ""
-            if object:IsA("TextBox") then
-                pcall(function() placeholder = normalize(object.PlaceholderText) end)
-            end
-            if text == "search" or placeholder == "search"
-                or tostring(object.Name):lower():find("search", 1, true) then
-                searchTarget = object
-                break
-            end
-        end
-    end
-
-    if searchTarget then
-        local searchSize = searchTarget.AbsoluteSize
-        local current = searchTarget.Parent
-        while current and current ~= root do
-            if current:IsA("GuiObject") then
-                local size = current.AbsoluteSize
-                if size.X >= searchSize.X and size.Y >= searchSize.Y
-                    and size.X <= root.AbsoluteSize.X * 0.60
-                    and size.Y <= math.max(100, root.AbsoluteSize.Y * 0.30) then
-                    searchTarget = current
-                    break
-                end
-            end
-            current = current.Parent
-        end
-        searchTarget.Visible = false
-        local label = getOrCreateLabel(root, HEADER_LABEL_NAME, math.max(180, searchTarget.AbsoluteSize.X), math.max(30, searchTarget.AbsoluteSize.Y))
-        label.AnchorPoint = Vector2.new(0, 0)
-        label.Position = UDim2.fromOffset(
-            searchTarget.AbsolutePosition.X - root.AbsolutePosition.X,
-            searchTarget.AbsolutePosition.Y - root.AbsolutePosition.Y)
-        label.ZIndex = 1000
-    else
-        local label = getOrCreateLabel(header.Parent, HEADER_LABEL_NAME, 220, 30)
-        label.AnchorPoint = Vector2.new(0, 0)
-        label.Position = UDim2.fromOffset(math.max(4, header.AbsolutePosition.X - header.Parent.AbsolutePosition.X - 245),
-            math.max(0, header.AbsolutePosition.Y - header.Parent.AbsolutePosition.Y - 7))
-    end
-    local label = root:FindFirstChild(HEADER_LABEL_NAME) or header.Parent:FindFirstChild(HEADER_LABEL_NAME)
+    -- Keep Search available. Place the overall total in the profile title row,
+    -- immediately before the player's Weapons heading as in the PC reference.
+    local label = getOrCreateLabel(root, HEADER_LABEL_NAME, 230, 30)
+    label.AnchorPoint = Vector2.new(0, 0)
+    local headerX = header.AbsolutePosition.X - root.AbsolutePosition.X
+    local headerY = header.AbsolutePosition.Y - root.AbsolutePosition.Y
+    label.Position = UDim2.fromOffset(math.max(4, headerX - 255), math.max(0, headerY - 2))
+    label.ZIndex = 1000
     label.Font = Enum.Font.GothamBlack
     label.TextSize = 21
     label.TextColor3 = WHITE
