@@ -413,6 +413,11 @@ local function getRarityFromTitle(titleLabel, card)
         end
         current = current.Parent
     end
+
+    -- Fallback for mobile/trade layouts where the rarity strip is absent but
+    -- the item-name text itself is colored using the MM2 rarity palette.
+    local textColorRarity = rarityFromColor(titleLabel.TextColor3)
+    if textColorRarity then return textColorRarity end
     return nil
 end
 
@@ -768,7 +773,7 @@ print("[MM2 Profile Value Viewer] Loaded. Low-frequency scanner enabled (1.5s)."
 -- ================================================================
 local TRADE_CARD_LABEL = "MM2_TradeValueLabel"
 local TRADE_HEADING_ATTRIBUTE = "MM2_OriginalTradeHeading"
-local TRADE_REFRESH_INTERVAL = 0.65
+local TRADE_REFRESH_INTERVAL = 0.8
 local cachedTradeContext = nil
 
 local function tradeIsVisible(object)
@@ -870,9 +875,10 @@ local function getTradeCardValueLabel(card)
     label.BorderSizePixel = 0
     label.AnchorPoint = Vector2.new(0.5, 0)
     label.Position = UDim2.new(0.5, 0, 0, 3)
-    label.Size = UDim2.fromOffset(64, 20)
+    label.Size = UDim2.new(0.72, 0, 0, math.max(20, math.floor(card.AbsoluteSize.Y * 0.10)))
     label.Font = Enum.Font.GothamBlack
-    label.TextSize = 14
+    label.TextScaled = false
+    label.TextSize = math.clamp(math.floor(card.AbsoluteSize.X * 0.075), 12, 22)
     label.TextColor3 = GOLD
     label.TextStrokeColor3 = Color3.fromRGB(20, 16, 8)
     label.TextStrokeTransparency = 0.08
@@ -883,15 +889,62 @@ local function getTradeCardValueLabel(card)
     return label
 end
 
+-- Trade cards can be larger on phones than on desktop. The profile helper
+-- above has fixed desktop-oriented size limits, so use a separate resolver.
+-- Pick the smallest visible ancestor that contains BOTH the item title and
+-- its artwork; this avoids accidentally selecting the whole offer container.
+local function findTradeCardForName(nameLabel, root)
+    local bestCard = nil
+    local bestArea = math.huge
+    local rootSize = root.AbsoluteSize
+    local current = nameLabel.Parent
+
+    while current and current ~= root do
+        if current:IsA("GuiObject") and tradeIsVisible(current) then
+            local size = current.AbsoluteSize
+            local insideBounds = size.X >= 38 and size.Y >= 38
+                and size.X <= math.max(420, rootSize.X)
+                and size.Y <= math.max(420, rootSize.Y)
+            if insideBounds and hasArtwork(current) then
+                local area = size.X * size.Y
+                if area < bestArea then
+                    bestArea = area
+                    bestCard = current
+                end
+            end
+        end
+        current = current.Parent
+    end
+
+    return bestCard
+end
+
 local function tradeItemNameFromLabel(textObject, card)
     local raw = getText(textObject)
     if raw == "" or raw:match("^[xX]%s*%d+$") then return nil end
     local key = normalize(raw)
-    if key == "chroma" or key == "your offer" or key == "their offer" then return nil end
-    if hasChromaTag(card) and not key:match("^chroma%s") then
+    if key == "chroma" or key == "your offer" or key == "their offer"
+        or key == "accept" or key == "decline" or key == "add items" then
+        return nil
+    end
+
+    local isChroma = key:match("^chroma%s") ~= nil or hasChromaTag(card)
+    if isChroma and not key:match("^chroma%s") then
         raw = "Chroma " .. raw
     end
     if lookupPrice(raw) ~= nil then return raw end
+
+    -- Some UI builds place the Chroma badge outside the Tags container.
+    -- Search only this card and only for the exact badge text.
+    if not isChroma then
+        for _, child in ipairs(card:GetDescendants()) do
+            if child ~= textObject and isTextObject(child) and tradeIsVisible(child)
+                and normalize(getText(child)) == "chroma" then
+                local chromaName = "Chroma " .. raw
+                if lookupPrice(chromaName) ~= nil then return chromaName end
+            end
+        end
+    end
     return nil
 end
 
@@ -927,7 +980,7 @@ local function scanTradeOffer(context, heading, otherHeading, side, seenLabels)
         if isTextObject(object) and object.Name ~= TRADE_CARD_LABEL and tradeIsVisible(object) then
             local raw = getText(object)
             if raw ~= "" and not raw:match("^[xX]%s*%d+$") then
-                local card = findCardForName(object, root)
+                local card = findTradeCardForName(object, root)
                 if card and not seenCards[card] then
                     local cardY = card.AbsolutePosition.Y
                     if cardY >= topY and cardY < bottomY
@@ -941,7 +994,7 @@ local function scanTradeOffer(context, heading, otherHeading, side, seenLabels)
                             getTradeCardValueLabel(card).Text = tostring(value)
 
                             local rarity
-                            if hasChromaTag(card) then
+                            if normalize(itemName):match("^chroma%s") or hasChromaTag(card) then
                                 rarity = "Chroma"
                             else
                                 rarity = getRarityFromTitle(object, card)
@@ -1016,4 +1069,4 @@ task.spawn(function()
     end
 end)
 
-print("[MM2 Profile + Trade Value Viewer] Loaded. Dynamic trade UI detection enabled.")
+print("[MM2 Profile + Trade Value Viewer] Loaded. Mobile/desktop trade-card detection enabled.")
