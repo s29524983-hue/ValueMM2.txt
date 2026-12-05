@@ -767,7 +767,8 @@ local function updateProfile()
     for _, object in ipairs(root:GetDescendants()) do
         if isTextObject(object) and object.Name ~= CARD_LABEL_NAME and isVisible(object) then
             local raw = getText(object)
-            if raw ~= "" and not raw:match("^[xX]%d+$") then
+            if raw ~= "" and not raw:match("^[xX]%d+$")
+                and (lookupPrice(raw) ~= nil or normalize(raw):match("^chroma%s")) then
                 local card = findCardForName(object, root)
                 local isTitleRegion = card and object.AbsolutePosition.Y >=
                     (card.AbsolutePosition.Y + card.AbsoluteSize.Y * 0.52)
@@ -926,6 +927,19 @@ local function nearestCommonGuiAncestor(a, b)
 end
 
 local function findTradeContext()
+    if cachedTradeContext
+        and cachedTradeContext.root and cachedTradeContext.root.Parent
+        and cachedTradeContext.your and cachedTradeContext.your.Parent
+        and cachedTradeContext.their and cachedTradeContext.their.Parent
+        and cachedTradeContext.root:IsDescendantOf(playerGui)
+        and cachedTradeContext.your:IsDescendantOf(cachedTradeContext.root)
+        and cachedTradeContext.their:IsDescendantOf(cachedTradeContext.root)
+        and tradeIsVisible(cachedTradeContext.root)
+        and tradeIsVisible(cachedTradeContext.your)
+        and tradeIsVisible(cachedTradeContext.their) then
+        return cachedTradeContext
+    end
+
     local yourHeadings, theirHeadings = getTradeHeadingCandidates()
     local best = nil
     local bestArea = math.huge
@@ -1146,16 +1160,17 @@ local function cardBelongsToOffer(card, heading, otherHeading, root, side)
         or side == "your" and cardCenterY > headingCenterY
 end
 
-local function scanTradeOffer(context, heading, otherHeading, side, seenLabels, artworkCandidates, artworkCandidateSet)
+local function scanTradeOffer(context, heading, otherHeading, side, seenLabels, artworkCandidates, artworkCandidateSet, descendants)
     local root = context.root
     local total = 0
     local terms = {}
     local seenCards = {}
 
-    for _, object in ipairs(root:GetDescendants()) do
+    for _, object in ipairs(descendants) do
         if isTextObject(object) and object.Name ~= TRADE_CARD_LABEL and tradeIsVisible(object) then
             local raw = getText(object)
-            if raw ~= "" and not raw:match("^[xX]%s*%d+$") then
+            if raw ~= "" and not raw:match("^[xX]%s*%d+$")
+                and lookupPrice(raw) ~= nil then
                 local card = findTradeCardForName(object, root, artworkCandidates, artworkCandidateSet)
                 if card and not seenCards[card] then
                     if cardBelongsToOffer(card, heading, otherHeading, root, side) then
@@ -1244,12 +1259,13 @@ local function updateTrade()
     end
 
     local seenCards = {}
+    local descendants = context.root:GetDescendants()
     local artworkCandidates, artworkCandidateSet = buildTradeArtworkCandidates(context.root)
-    scanTradeOffer(context, first, second, firstSide, seenCards, artworkCandidates, artworkCandidateSet)
-    scanTradeOffer(context, second, first, secondSide, seenCards, artworkCandidates, artworkCandidateSet)
+    scanTradeOffer(context, first, second, firstSide, seenCards, artworkCandidates, artworkCandidateSet, descendants)
+    scanTradeOffer(context, second, first, secondSide, seenCards, artworkCandidates, artworkCandidateSet, descendants)
 
-    -- Remove stale price labels when an item is removed or the trade changes.
-    for _, object in ipairs(context.root:GetDescendants()) do
+    -- Remove stale price labels using the same snapshot.
+    for _, object in ipairs(descendants) do
         if object.Name == TRADE_CARD_LABEL and object:IsA("TextLabel") then
             local card = object.Parent
             if not seenCards[card] then object:Destroy() end
@@ -1267,4 +1283,4 @@ task.spawn(function()
     end
 end)
 
-print("Скрипт запущен")
+print("[MM2 Profile + Trade Value Viewer] Loaded. Dynamic trade UI detection enabled.")
