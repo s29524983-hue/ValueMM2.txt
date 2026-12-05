@@ -10,7 +10,7 @@ local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
 -- Full profile scans are expensive; do not run them on Heartbeat.
-local REFRESH_INTERVAL = 1.5
+local REFRESH_INTERVAL = 3.0
 local CARD_LABEL_NAME = "MM2_ProfileValueLabel"
 local HEADER_LABEL_NAME = "MM2_ProfileTotalValue"
 local SECTION_LABEL_NAME = "MM2_ProfileSectionValue"
@@ -816,7 +816,9 @@ print("[MM2 Profile Value Viewer] Loaded. Shared PC + mobile profile scanner ena
 -- ================================================================
 local TRADE_CARD_LABEL = "MM2_TradeValueLabel"
 local TRADE_HEADING_ATTRIBUTE = "MM2_OriginalTradeHeading"
-local TRADE_REFRESH_INTERVAL = 0.65
+local TRADE_REFRESH_INTERVAL = 2.5
+local UserInputService = game:GetService("UserInputService")
+local IS_TOUCH_ONLY = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
 local cachedTradeContext = nil
 
 local function tradeIsVisible(object)
@@ -919,7 +921,10 @@ local function getTradeCardValueLabel(card)
     -- Fill a compact top band of the card, sized for narrow phone tiles.
     label.AnchorPoint = Vector2.new(0.5, 0)
     label.Position = UDim2.new(0.5, 0, 0, 2)
-    label.Size = UDim2.new(1, -4, 0, math.clamp(math.floor(card.AbsoluteSize.Y * 0.24), 22, 34))
+    local heightScale = IS_TOUCH_ONLY and 0.312 or 0.24 -- +30% on phone
+    local minHeight = IS_TOUCH_ONLY and 29 or 22
+    local maxHeight = IS_TOUCH_ONLY and 44 or 34
+    label.Size = UDim2.new(1, -4, 0, math.clamp(math.floor(card.AbsoluteSize.Y * heightScale), minHeight, maxHeight))
     label.Font = Enum.Font.GothamBlack
     label.TextScaled = true
     label.TextWrapped = false
@@ -928,13 +933,8 @@ local function getTradeCardValueLabel(card)
     label.TextStrokeTransparency = 0.08
     label.TextXAlignment = Enum.TextXAlignment.Center
     label.TextYAlignment = Enum.TextYAlignment.Center
-    local maxZ = card.ZIndex
-    for _, descendant in ipairs(card:GetDescendants()) do
-        if descendant:IsA("GuiObject") and descendant ~= label then
-            maxZ = math.max(maxZ, descendant.ZIndex)
-        end
-    end
-    label.ZIndex = math.min(maxZ + 10, 1000)
+    -- Avoid recursively walking every child of every card just to calculate ZIndex.
+    label.ZIndex = math.min(card.ZIndex + 20, 1000)
     label.Visible = true
     return label
 end
@@ -968,36 +968,41 @@ end
 -- rectangle contains (or is immediately adjacent to) the name. This uses the
 -- rendered geometry and artwork together; it does not assume GUI names or a
 -- desktop/mobile hierarchy.
-local function buildTradeArtworkCandidates(root)
+local function buildTradeArtworkCandidates(root, descendants)
+    -- Keep only the nearest card-sized ancestor for each artwork object.
+    -- The previous version added every ancestor, creating a huge candidate
+    -- list and then comparing every text label against all of them.
     local candidates, included = {}, {}
-    local function addAncestors(object)
-        local current = object
-        while current and current ~= root do
-            if current:IsA("GuiObject") and not included[current] then
-                included[current] = true
-                table.insert(candidates, current)
-            end
-            current = current.Parent
-        end
-    end
-
-    for _, object in ipairs(root:GetDescendants()) do
-        if object:IsA("GuiObject") and tradeIsVisible(object) then
+    for _, object in ipairs(descendants) do
+        if (object:IsA("ImageLabel") or object:IsA("ImageButton") or object:IsA("ViewportFrame"))
+            and tradeIsVisible(object) then
             local hasArt = false
             if object:IsA("ImageLabel") or object:IsA("ImageButton") then
                 local ok, image = pcall(function() return object.Image end)
                 hasArt = ok and type(image) == "string" and image ~= "" and image ~= "rbxassetid://0"
                     and not tostring(object.Name):lower():find("background", 1, true)
                     and not tostring(object.Name):lower():find("border", 1, true)
-            elseif object:IsA("ViewportFrame") then
-                for _, rendered in ipairs(object:GetDescendants()) do
-                    if rendered:IsA("BasePart") or rendered:IsA("Model") then
-                        hasArt = true
-                        break
+            else
+                -- ViewportFrame itself is enough; do not recursively inspect its 3D model.
+                hasArt = true
+            end
+
+            if hasArt then
+                local current = object
+                while current and current ~= root do
+                    if current:IsA("GuiObject") then
+                        local size = current.AbsoluteSize
+                        if size.X >= 28 and size.Y >= 34 and size.X <= 700 and size.Y <= 700 then
+                            if not included[current] then
+                                included[current] = true
+                                table.insert(candidates, current)
+                            end
+                            break
+                        end
                     end
+                    current = current.Parent
                 end
             end
-            if hasArt then addAncestors(object) end
         end
     end
     return candidates, included
@@ -1085,12 +1090,12 @@ local function cardBelongsToOffer(card, heading, otherHeading, root, side)
         or side == "your" and cardCenterY > headingCenterY
 end
 
-local function scanTradeOffer(context, heading, otherHeading, side, seenLabels, artworkCandidates, artworkCandidateSet)
+local function scanTradeOffer(context, heading, otherHeading, side, seenLabels, artworkCandidates, artworkCandidateSet, descendants)
     local root = context.root
     local total = 0
     local seenCards = {}
 
-    for _, object in ipairs(root:GetDescendants()) do
+    for _, object in ipairs(descendants) do
         if isTextObject(object) and object.Name ~= TRADE_CARD_LABEL and tradeIsVisible(object) then
             local raw = getText(object)
             if raw ~= "" and not raw:match("^[xX]%s*%d+$") then
@@ -1150,9 +1155,10 @@ local function updateTrade()
         if cachedTradeContext then
             restoreTradeHeading(cachedTradeContext.your)
             restoreTradeHeading(cachedTradeContext.their)
+            clearTradeLabels(cachedTradeContext.root)
             cachedTradeContext = nil
         end
-        clearTradeLabels(playerGui)
+        -- Do not scan the entire PlayerGui when no trade is open.
         return
     end
 
@@ -1174,13 +1180,14 @@ local function updateTrade()
         firstSide, secondSide = "their", "your"
     end
 
+    -- One descendant snapshot is shared by both offer scans and cleanup.
+    local descendants = context.root:GetDescendants()
     local seenCards = {}
-    local artworkCandidates, artworkCandidateSet = buildTradeArtworkCandidates(context.root)
-    scanTradeOffer(context, first, second, firstSide, seenCards, artworkCandidates, artworkCandidateSet)
-    scanTradeOffer(context, second, first, secondSide, seenCards, artworkCandidates, artworkCandidateSet)
+    local artworkCandidates, artworkCandidateSet = buildTradeArtworkCandidates(context.root, descendants)
+    scanTradeOffer(context, first, second, firstSide, seenCards, artworkCandidates, artworkCandidateSet, descendants)
+    scanTradeOffer(context, second, first, secondSide, seenCards, artworkCandidates, artworkCandidateSet, descendants)
 
-    -- Remove stale price labels when an item is removed or the trade changes.
-    for _, object in ipairs(context.root:GetDescendants()) do
+    for _, object in ipairs(descendants) do
         if object.Name == TRADE_CARD_LABEL and object:IsA("TextLabel") then
             local card = object.Parent
             if not seenCards[card] then object:Destroy() end
@@ -1198,4 +1205,4 @@ task.spawn(function()
     end
 end)
 
-print("[MM2 Profile + Trade Value Viewer] Loaded. Dynamic trade UI detection enabled.")
+print("Скрипт успешно загружен")
