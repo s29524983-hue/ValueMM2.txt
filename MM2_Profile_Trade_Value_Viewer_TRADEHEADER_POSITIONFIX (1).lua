@@ -515,7 +515,7 @@ local function styleCardValue(card, value)
     label.AnchorPoint = Vector2.new(0.5, 0)
     label.Position = UDim2.new(0.5, 0, 0, 2)
     label.Font = Enum.Font.GothamBlack
-    label.TextSize = 12
+    label.TextSize = 14
     label.TextColor3 = GOLD
     label.TextStrokeColor3 = Color3.fromRGB(25, 20, 12)
     label.TextStrokeTransparency = 0.12
@@ -806,7 +806,7 @@ task.spawn(function()
     end
 end)
 
-print("[MM2 Profile Value Viewer] Loaded. Low-frequency scanner enabled (1.5s).")
+print("[MM2 Profile Value Viewer] Loaded. Shared PC + mobile profile scanner enabled.")
 
 
 -- ================================================================
@@ -919,7 +919,7 @@ local function getTradeCardValueLabel(card)
     -- Fill a compact top band of the card, sized for narrow phone tiles.
     label.AnchorPoint = Vector2.new(0.5, 0)
     label.Position = UDim2.new(0.5, 0, 0, 2)
-    label.Size = UDim2.new(1, -4, 0, math.clamp(math.floor(card.AbsoluteSize.Y * 0.22), 18, 32))
+    label.Size = UDim2.new(1, -4, 0, math.clamp(math.floor(card.AbsoluteSize.Y * 0.24), 22, 34))
     label.Font = Enum.Font.GothamBlack
     label.TextScaled = true
     label.TextWrapped = false
@@ -1199,4 +1199,3 @@ task.spawn(function()
 end)
 
 print("[MM2 Profile + Trade Value Viewer] Loaded. Dynamic trade UI detection enabled.")
-```
